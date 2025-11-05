@@ -1,9 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Box, Grid, Card, CardContent, CardActions, Typography, Button, Stack, TextField, Slider, Divider, CircularProgress, Chip
 } from "@mui/material";
-import { db, collection, addDoc, serverTimestamp } from "../firebase";
+import { db, collection, doc, setDoc, serverTimestamp } from "../firebase";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import PsychologyIcon from "@mui/icons-material/Psychology";
 import SaveIcon from "@mui/icons-material/Save";
@@ -20,7 +20,93 @@ import { useAuth } from "../context/AuthContext";
 
 const ENTRIES_STORAGE_KEY = "mindease_entries";
 const JOURNAL_UPDATE_EVENT = "mindease-entries-updated";
+const PENDING_FIRESTORE_QUEUE_KEY = "mindease_entries_pending_firestore";
 const YOUTUBE_MAX_RESULTS = 4;
+const RANDOM_ID_SEGMENT_LENGTH = 6;
+
+function loadPendingFirestoreEntries() {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(PENDING_FIRESTORE_QUEUE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (error) {
+    console.warn("Unable to read pending Firestore entries", error);
+    return [];
+  }
+}
+
+function persistPendingFirestoreEntries(entries) {
+  if (typeof window === "undefined") return;
+  try {
+    if (!entries || entries.length === 0) {
+      window.localStorage.removeItem(PENDING_FIRESTORE_QUEUE_KEY);
+    } else {
+      window.localStorage.setItem(PENDING_FIRESTORE_QUEUE_KEY, JSON.stringify(entries));
+    }
+  } catch (error) {
+    console.warn("Unable to persist pending Firestore entries", error);
+  }
+}
+
+function enqueuePendingFirestoreEntry(entry) {
+  const queue = loadPendingFirestoreEntries().filter((item) => item.id !== entry.id);
+  queue.unshift(entry);
+  persistPendingFirestoreEntries(queue);
+}
+
+function buildFirestorePayload(entry) {
+  return {
+    text: entry.text,
+    mood: entry.mood,
+    energy: entry.energy,
+    date: entry.date,
+    sentiment: entry.sentiment ?? null,
+    userEmail: entry.userEmail ?? null,
+    userName: entry.userName ?? null,
+    createdAtClient: entry.createdAt,
+    updatedAtClient: entry.updatedAt,
+    createdAtServer: serverTimestamp(),
+  };
+}
+
+async function persistEntryToFirestore(entry) {
+  try {
+    const entriesRef = collection(db, "entries");
+    const entryId = String(entry.id);
+    const ref = doc(entriesRef, entryId);
+    const payload = buildFirestorePayload(entry);
+    await setDoc(ref, payload, { merge: true });
+    return entryId;
+  } catch (error) {
+    console.error("Error saving entry to Firestore", error);
+    return null;
+  }
+}
+
+async function syncPendingEntriesWithFirestore() {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return;
+  }
+
+  const pending = loadPendingFirestoreEntries();
+  if (!pending.length) return;
+
+  const failures = [];
+  for (const entry of pending) {
+    const remoteId = await persistEntryToFirestore(entry);
+    if (!remoteId) {
+      failures.push(entry);
+    }
+  }
+
+  persistPendingFirestoreEntries(failures);
+}
+
+function generateEntryId() {
+  const randomness = Math.random().toString(36).slice(2, 2 + RANDOM_ID_SEGMENT_LENGTH);
+  return `${Date.now()}-${randomness}`;
+}
 
 function deriveYoutubeQuery(entry, sentimentScore, moodValue, energyValue) {
   const text = entry.toLowerCase();
@@ -59,6 +145,18 @@ export default function Journal() {
   const [aiTips, setAiTips] = useState(null);
   const [saving, setSaving] = useState(false);
   
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+
+    void syncPendingEntriesWithFirestore();
+
+    const handleOnline = () => {
+      void syncPendingEntriesWithFirestore();
+    };
+
+    window.addEventListener("online", handleOnline);
+    return () => window.removeEventListener("online", handleOnline);
+  }, []);
 
   // Lightweight client-side fallback generator when server isn't available.
   function generateLocalTips(text, sentimentScore = 0, energyVal = 5) {
@@ -189,6 +287,8 @@ export default function Journal() {
       const nowIso = now.toISOString();
       const localDateLabel = now.toLocaleDateString();
 
+      await syncPendingEntriesWithFirestore();
+
       let storedEntries = [];
       try {
         storedEntries = JSON.parse(localStorage.getItem(ENTRIES_STORAGE_KEY) || "[]");
@@ -208,29 +308,29 @@ export default function Journal() {
         userName,
       };
 
-      let firebaseId = null;
-      try {
-        const firestorePayload = {
-          ...baseEntry,
-          createdAt: serverTimestamp(),
-          createdAtIso: nowIso,
-        };
-        const entriesRef = collection(db, "entries");
-        const docRef = await addDoc(entriesRef, firestorePayload);
-        firebaseId = docRef.id;
-      } catch (error) {
-        console.error("Error saving entry to Firestore", error);
-      }
-
+      const entryId = generateEntryId();
       const localEntry = {
         ...baseEntry,
-        id: firebaseId ?? Date.now(),
-        firebaseId,
+        id: entryId,
+        firebaseId: null,
         createdAt: nowIso,
+        updatedAt: nowIso,
+        synced: false,
+        syncedAt: null,
       };
 
+      const remoteId = await persistEntryToFirestore(localEntry);
+      if (remoteId) {
+        localEntry.firebaseId = remoteId;
+        localEntry.synced = true;
+        localEntry.syncedAt = new Date().toISOString();
+      } else {
+        enqueuePendingFirestoreEntry(localEntry);
+      }
+
       try {
-        localStorage.setItem(ENTRIES_STORAGE_KEY, JSON.stringify([localEntry, ...storedEntries]));
+        const updatedEntries = [localEntry, ...storedEntries.filter((item) => item.id !== localEntry.id)];
+        localStorage.setItem(ENTRIES_STORAGE_KEY, JSON.stringify(updatedEntries));
         window.dispatchEvent(new Event(JOURNAL_UPDATE_EVENT));
       } catch (error) {
         console.warn("Unable to persist entry locally", error);
@@ -242,11 +342,11 @@ export default function Journal() {
       setAnalysis(null);
       setSentiment(null);
 
-      if (firebaseId) {
-        alert("Entry saved successfully!");
-      } else {
-        alert("Saved locally. We'll sync it to the cloud when you're back online.");
-      }
+      alert(
+        localEntry.synced
+          ? "Entry saved to the cloud!"
+          : "Saved locally. We'll sync it to the cloud when you're back online."
+      );
     } catch (error) {
       console.error("Unexpected error while saving entry", error);
       alert("Something went wrong while saving your entry. Please try again.");

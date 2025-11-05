@@ -1,6 +1,6 @@
 // Import Firebase core and products
 import { initializeApp } from "firebase/app";
-import { getFirestore, collection, addDoc, serverTimestamp } from "firebase/firestore";
+import { getFirestore, collection, serverTimestamp, doc, setDoc } from "firebase/firestore";
 
 // Your web app's Firebase configuration
 const firebaseConfig = {
@@ -22,6 +22,7 @@ const db = getFirestore(app);
 export { 
   db,
   collection,
-  addDoc,
-  serverTimestamp
+  serverTimestamp,
+  doc,
+  setDoc
 };

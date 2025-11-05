@@ -567,20 +567,25 @@ export default function Home() {
   // ----------------------------------
   const chartRef = useRef(null);
   const chartInstanceRef = useRef(null);
-  const labels = useMemo(
-    () => (view === "week" ? ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"] : ["W1", "W2", "W3", "W4"]),
-    [view]
-  );
-  const moodData = useMemo(
-    () =>
-      labels.map(() => +(Math.random() * (view === "week" ? 4 : 3) + (view === "week" ? 5 : 6)).toFixed(1)),
-    [labels, view]
-  );
-  const energyData = useMemo(
-    () =>
-      labels.map(() => +(Math.random() * (view === "week" ? 3.5 : 2.5) + (view === "week" ? 4.5 : 5)).toFixed(1)),
-    [labels, view]
-  );
+  const chartSeries = useMemo(() => {
+    const series = computeMoodEnergySeries(entries, view);
+    if (series.labels.length) return series;
+    if (view === "week") {
+      return {
+        labels: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+        mood: Array(7).fill(null),
+        energy: Array(7).fill(null),
+      };
+    }
+    return {
+      labels: ["W1", "W2", "W3", "W4"],
+      mood: Array(4).fill(null),
+      energy: Array(4).fill(null),
+    };
+  }, [entries, view]);
+  const labels = chartSeries.labels;
+  const moodData = chartSeries.mood;
+  const energyData = chartSeries.energy;
 
   useEffect(() => {
     if (!chartRef.current) return;
@@ -600,8 +605,26 @@ export default function Home() {
       data: {
         labels,
         datasets: [
-          { label: "Mood", data: moodData, borderColor: "#8b5cf6", backgroundColor: gradMood, tension: 0.35, fill: true, pointRadius: 3 },
-          { label: "Energy", data: energyData, borderColor: "#10b981", backgroundColor: gradEnergy, tension: 0.35, fill: true, pointRadius: 3 },
+          {
+            label: "Mood",
+            data: moodData,
+            borderColor: "#8b5cf6",
+            backgroundColor: gradMood,
+            tension: 0.35,
+            fill: true,
+            pointRadius: 3,
+            spanGaps: true,
+          },
+          {
+            label: "Energy",
+            data: energyData,
+            borderColor: "#10b981",
+            backgroundColor: gradEnergy,
+            tension: 0.35,
+            fill: true,
+            pointRadius: 3,
+            spanGaps: true,
+          },
         ],
       },
       options: {
@@ -1294,6 +1317,103 @@ function formatDayKey(date) {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+function normalizeMoodEnergyEntries(entries) {
+  return entries
+    .map((entry) => {
+      const date = parseEntryDate(entry);
+      if (!date) return null;
+      const day = toStartOfDay(date);
+      if (!day) return null;
+
+      const mood = Number(entry.mood);
+      const energy = Number(entry.energy);
+      if (!Number.isFinite(mood) && !Number.isFinite(energy)) {
+        return null;
+      }
+
+      return {
+        ...entry,
+        date: day,
+        mood: Number.isFinite(mood) ? mood : null,
+        energy: Number.isFinite(energy) ? energy : null,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.date - b.date);
+}
+
+function formatWeekRangeLabel(start, end) {
+  const formatter = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+  return `${formatter.format(start)} - ${formatter.format(end)}`;
+}
+
+function computeMoodEnergySeries(entries, view) {
+  const normalized = normalizeMoodEnergyEntries(entries);
+  if (!normalized.length) {
+    return { labels: [], mood: [], energy: [] };
+  }
+
+  const today = toStartOfDay(new Date());
+  const latestDate = normalized[normalized.length - 1].date;
+  const endDate = latestDate > today ? latestDate : today;
+
+  if (view === "month") {
+    const labels = [];
+    const moodSeries = [];
+    const energySeries = [];
+
+    const windowStart = new Date(endDate);
+    windowStart.setDate(endDate.getDate() - 27);
+
+    for (let offset = 0; offset < 4; offset += 1) {
+      const periodStart = new Date(windowStart);
+      periodStart.setDate(windowStart.getDate() + offset * 7);
+      const periodEnd = new Date(periodStart);
+      periodEnd.setDate(periodStart.getDate() + 6);
+
+      const bucket = normalized.filter((entry) => entry.date >= periodStart && entry.date <= periodEnd);
+      const moodValues = bucket.map((entry) => entry.mood).filter((value) => value !== null);
+      const energyValues = bucket.map((entry) => entry.energy).filter((value) => value !== null);
+
+      labels.push(formatWeekRangeLabel(periodStart, periodEnd));
+      moodSeries.push(moodValues.length ? +average(moodValues).toFixed(2) : null);
+      energySeries.push(energyValues.length ? +average(energyValues).toFixed(2) : null);
+    }
+
+    return { labels, mood: moodSeries, energy: energySeries };
+  }
+
+  const labels = [];
+  const moodSeries = [];
+  const energySeries = [];
+
+  const dayBuckets = new Map();
+  normalized.forEach((entry) => {
+    const key = formatDayKey(entry.date);
+    if (!dayBuckets.has(key)) {
+      dayBuckets.set(key, { mood: [], energy: [] });
+    }
+    if (entry.mood !== null) dayBuckets.get(key).mood.push(entry.mood);
+    if (entry.energy !== null) dayBuckets.get(key).energy.push(entry.energy);
+  });
+
+  const windowStart = new Date(endDate);
+  windowStart.setDate(endDate.getDate() - 6);
+
+  for (let offset = 0; offset < 7; offset += 1) {
+    const current = new Date(windowStart);
+    current.setDate(windowStart.getDate() + offset);
+    const key = formatDayKey(current);
+    const bucket = dayBuckets.get(key);
+
+    labels.push(current.toLocaleDateString(undefined, { weekday: "short" }));
+    moodSeries.push(bucket?.mood?.length ? +average(bucket.mood).toFixed(2) : null);
+    energySeries.push(bucket?.energy?.length ? +average(bucket.energy).toFixed(2) : null);
+  }
+
+  return { labels, mood: moodSeries, energy: energySeries };
 }
 
 function dayDiff(later, earlier) {
