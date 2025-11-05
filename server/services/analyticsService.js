@@ -1,4 +1,4 @@
-const Entry = require('../models/Entry');
+
 const moment = require('moment');
 
 // Calculate burnout risk based on mood patterns

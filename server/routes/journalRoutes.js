@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { getAnalytics } = require('../services/analyticsService');
-const Entry = require('../models/Entry');
+
 
 // Get mood analytics
 router.get('/analytics', async (req, res) => {

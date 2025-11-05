@@ -1,9 +1,10 @@
 // src/api.js
 import { simulateSentiment } from "./sentimentSim";
-import { YOUTUBE_API_KEY } from "../config/google";
+import { GOOGLE_API_KEY, YOUTUBE_API_KEY } from "../config/google";
 
 export async function analyzeSentimentSmart(text) {
-  const apiKey = process.env.REACT_APP_GOOGLE_CLOUD_API_KEY;
+  // Use configured Google NLP API key; fall back to simulation if missing.
+  const apiKey = GOOGLE_API_KEY;
   const endpoint = apiKey
     ? `https://language.googleapis.com/v1/documents:analyzeSentiment?key=${apiKey}`
     : null;
@@ -70,7 +71,7 @@ export async function generateTipsFromEntry(entry, mood = null, energy = null) {
 }
 
 export async function searchYoutubeVideos(query, maxResults = 3) {
-  const apiKey = process.env.REACT_APP_YOUTUBE_API_KEY || YOUTUBE_API_KEY;
+  const apiKey = YOUTUBE_API_KEY;
   if (!apiKey || !query) {
     return [];
   }
